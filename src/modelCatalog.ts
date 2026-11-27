@@ -125,6 +125,7 @@ export function parseModelCatalogYaml(text: string): ModelCatalogItem[] {
           || value === "high"
           || value === "xhigh"
           || value === "max"
+          || value === "ultra"
         ));
       current.reasoningEfforts = [...new Set(values)];
       continue;

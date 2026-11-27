@@ -4,6 +4,11 @@ Japanese changelog: [CHANGELOG.ja.md](./CHANGELOG.ja.md)
 
 Newest builds are listed first.
 
+## v0.1.0 build.117 (2026-11-26)
+- Added GPT-6.2 Astra and Sol to the model list.
+- Enabled selection of the `ultra` reasoning effort for supported models.
+- Added usage instructions to the end of the `!model` list.
+
 ## v0.1.0 build.116 (2026-11-15)
 - `!trigger delete` can now remove a remaining registration even if its Windows scheduled task has already been deleted.
 - Prevented incorrect process liveness checks caused by different clock sources and added diagnostics for inconclusive checks.

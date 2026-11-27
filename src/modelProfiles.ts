@@ -3,7 +3,7 @@ import type { ModelCatalogLoadResult } from "./modelCatalog.js";
 import { isReasoningEffortSupported } from "./reasoningEffort.js";
 import type { ModelProfileName, ReasoningEffort, SessionRow } from "./types.js";
 
-const EFFORTS: ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max"];
+const EFFORTS: ReasoningEffort[] = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 export interface ModelProfile { model: string; effort: ReasoningEffort | null }
 export interface ResolvedModelSettings {
   source: "config" | "explicit" | ModelProfileName;

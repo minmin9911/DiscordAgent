@@ -1,6 +1,6 @@
 export type SessionStatus = "active" | "archived" | "busy" | "error";
 export type SandboxMode = "workspace-write" | "danger-full-access";
-export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max";
+export type ReasoningEffort = "none" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 export type ModelProfileName = "coding" | "office";
 export type TriggerStatus = "enabled" | "disabled";
 export type TriggerType = "daily" | "weekly" | "at" | "monthly";

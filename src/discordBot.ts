@@ -3705,7 +3705,7 @@ export class DiscordCodexBot {
               : (this.locale === "en" ? "not configured" : "未設定");
             return name[0] + " | " + name + " | " + value
               + (!session.model_override && session.model_profile === name ? " <= current" : "");
-          }), "---", modelListSourceLine(this.locale, "data/models.yaml")];
+          }), "---", modelListSourceLine(this.locale, "data/models.yaml"), usageModel(this.locale)];
         await msg.reply(modelListTitle(this.locale) + "\n" + lines.join("\n"));
         return;
       }

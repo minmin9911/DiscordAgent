@@ -163,6 +163,7 @@ Notes:
   - `!model 0` clears the profile selection and follows Codex configuration. Individually numbered models are pinned and do not follow profile changes.
 - `!effort`
   - Show reasoning effort values supported by the model selected for this session.
+  - On supported models, `ultra` may use additional agents, and usage varies with the task.
 - `!effort <number>`
   - Override reasoning effort for this session. `0` follows the selected profile's effort, or Codex `config.toml` when no profile or no profile effort is set.
   - The model, its source (config / coding / office / explicit), and effort are always displayed before the completed response. Profile/config defaults use normal text. Individually pinned models and effort overrides are warned in red, even when their values currently match a profile default.

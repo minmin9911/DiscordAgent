@@ -4568,9 +4568,9 @@ export class DiscordCodexBot {
     this.cleanupObsoleteAtTriggers();
   }
 
-  private readAndRememberUsageStatus(codexThreadId: string): CodexUsageStatus | null {
+  private readAndRememberUsageStatus(codexThreadId: string, observedSinceMs?: number): CodexUsageStatus | null {
     try {
-      const status = readLatestCodexUsageStatusByThreadId(codexThreadId);
+      const status = readLatestCodexUsageStatusByThreadId(codexThreadId, observedSinceMs);
       if (status?.recordedAtMs != null
         && status.recordedAtMs > (this.latestUsageSnapshot?.recordedAtMs ?? -Infinity)) {
         this.latestUsageSnapshot = status;
@@ -4692,6 +4692,16 @@ export class DiscordCodexBot {
     });
 
     let settings: ResolvedModelSettings | null = null;
+    let sandboxUsed: SandboxMode | null = null;
+    let usageStartedAtMs: number | null = null;
+    let usageBefore: CodexUsageStatus | null = null;
+    let lastUsageProbeAtMs = 0;
+    const refreshTriggerUsage = (): void => {
+      const now = Date.now();
+      if (usageBefore || usageStartedAtMs == null || now - lastUsageProbeAtMs < 5000) return;
+      lastUsageProbeAtMs = now;
+      usageBefore = this.readAndRememberUsageStatus(trigger.codex_thread_id, usageStartedAtMs);
+    };
     const enqueueResult = await this.manager.enqueue({
       executionId,
       sessionId: session.id,
@@ -4703,6 +4713,9 @@ export class DiscordCodexBot {
       run: async (signal) => {
         const runSettings = this.resolveExecutionModelSettings(session);
         settings = runSettings;
+        const runSandbox = trigger.sandbox_mode_override ?? this.resolveSandboxMode(session);
+        sandboxUsed = runSandbox;
+        usageStartedAtMs = Date.now();
         this.db.updateExecutionStatus(executionId, "running", { setStarted: true });
         const streamAgentMessages: string[] = [];
         const shouldInjectAttachInstruction = !session.attach_instruction_sent_at;
@@ -4727,7 +4740,8 @@ export class DiscordCodexBot {
             codexThreadId: session.codex_thread_id,
             modelOverride: runSettings.modelOverride,
             reasoningEffortOverride: runSettings.reasoningEffortOverride,
-            sandboxMode: trigger.sandbox_mode_override ?? this.resolveSandboxMode(session),
+            sandboxMode: runSandbox,
+            onEvent: async () => { refreshTriggerUsage(); },
             additionalReadDirs: this.resolveAdditionalReadDirsForSession(session),
             preferredWorkingDirectory: session.preferred_working_directory,
             forceWorkingDirectory:
@@ -4757,9 +4771,13 @@ export class DiscordCodexBot {
         if (status !== "success") {
           this.db.markTriggerFireError(fireId, errorCode ?? output ?? "trigger execution failed");
         }
-        this.readAndRememberUsageStatus(trigger.codex_thread_id);
+        const usageStatus = usageStartedAtMs == null ? null
+          : this.readAndRememberUsageStatus(trigger.codex_thread_id, usageStartedAtMs);
+        const comparison = usageBefore?.recordedAtMs != null && usageStatus?.recordedAtMs != null
+          && usageBefore.recordedAtMs < usageStatus.recordedAtMs ? usageBefore : null;
         try {
-          await this.broadcastTriggerResult(trigger, session, contextKeys, output || "(no output)", settings);
+          await this.broadcastTriggerResult(trigger, session, contextKeys, output || "(no output)", settings,
+            sandboxUsed, usageStatus, comparison);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           this.db.markTriggerFireError(fireId, `Discord delivery failed: ${message}`);
@@ -4786,9 +4804,22 @@ export class DiscordCodexBot {
     contextKeys: string[],
     output: string,
     settings?: ResolvedModelSettings | null,
+    sandboxUsed?: SandboxMode | null,
+    usageStatus?: CodexUsageStatus | null,
+    usageBefore?: CodexUsageStatus | null,
   ): Promise<void> {
-    const header = `[Trigger ${trigger.id}] ${trigger.name}\ncodex_session: ${this.getUserFacingCodexSessionLabel(session)}`
-      + (settings ? `\n${modelSettingsLine(this.locale, settings)}` : "");
+    const sandboxLine = sandboxUsed && !appConfig.forceLegacyFullAccess
+      ? (trigger.sandbox_mode_override
+        ? (this.locale === "en" ? `sandbox: ${sandboxUsed} (trigger override)` : `sandbox: ${sandboxUsed}（Trigger個別設定）`)
+        : `sandbox: ${sandboxUsed}`)
+      : null;
+    const header = [
+      `[Trigger ${trigger.id}] ${trigger.name}`,
+      `codex_session: ${this.getUserFacingCodexSessionLabel(session)}`,
+      sandboxLine,
+      settings ? modelSettingsLine(this.locale, settings) : null,
+      usageStatus ? codexUsageStatusLine(this.locale, usageStatus, usageBefore) : null,
+    ].filter(Boolean).join("\n");
     const body = splitIntoChunks(output || "(no output)", appConfig.messageChunkSize);
     let delivered = 0;
     for (const contextKey of contextKeys) {

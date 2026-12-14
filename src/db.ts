@@ -839,6 +839,12 @@ INNER JOIN triggers ON triggers.id = old.trigger_id`);
       });
   }
 
+  pruneSteerReceipts(before: string): number {
+    return this.db.prepare(
+      "DELETE FROM external_sync_seen_events WHERE codex_thread_id GLOB 'discord-now:*' AND seen_at < ?",
+    ).run(before).changes;
+  }
+
   markExternalSyncEventSeen(codexThreadId: string, eventId: string): void {
     if (!eventId.trim()) return;
     this.db

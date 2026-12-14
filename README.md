@@ -34,7 +34,8 @@ Codex can also return files to Discord by emitting `!attach <absolute_path>`.
 
 - Node.js running natively on Windows
 - A Discord Bot application
-- A local Codex CLI running natively on Windows
+- A local Codex CLI running natively on Windows. Normal mode uses `codex app-server` (verified with Codex CLI 0.172.0).
+- Codex may require Windows sandbox setup. The legacy `elevated` sandbox can prompt for administrator approval on an unconfigured host. Before using DiscordAgent remotely, start Codex interactively as the Windows user that will run DiscordAgent, complete any required setup, and verify that a sandboxed command runs. Do not run DiscordAgent as administrator for normal operation. [Codex Windows sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 ## Language
 
@@ -233,6 +234,10 @@ Trigger firing is implemented through Windows Task Scheduler.
 ### Maintenance
 
 - `!queue`
+- `!now <message>`
+  - Add text or attachments to the ordinary request currently running in this Discord thread. Send a normal message instead to queue it.
+  - If Codex asks you a question and continues working, use `!now <answer>` to reply in the current turn without waiting for the next one.
+  - Use `!now !ok <message>` if the turn started with `!ok`. For a normal request already running with full access, either form works. This does not grant or extend access. Neither form can target a stopping run or a trigger, or retry automatically.
 - `!stop` / `!stop this`
   - Request termination of running work and cancel waiting tasks for this thread, without stopping other Codex queues.
   - Discord threads bound to the same Codex UUID share one execution queue and are stopped together.

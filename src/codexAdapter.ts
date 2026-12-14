@@ -1,3 +1,4 @@
+import { AppServerExecution, appServerCommand, SteerNotSentError, uncertainTurn } from "./appServerExecution.js";
 import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { BoundedLineDecoder, BoundedTextTail } from "./boundedOutput.js";
@@ -255,7 +256,7 @@ export function selectCodexUserOutput(input: {
 
 export class CodexAdapter {
   private readonly executions = new Map<symbol, {
-    sessionId: string; executionId?: string; threadId?: string | null; stop: () => Promise<boolean>;
+    sessionId: string; executionId?: string; threadId?: string | null; steer?: (text: string, expectedSandbox: CodexSandboxMode) => Promise<void>; stop: () => Promise<boolean>;
   }>();
 
   constructor(
@@ -274,6 +275,8 @@ export class CodexAdapter {
   ) {}
 
   async run(input: {
+    onTurnIdentified?: (threadId: string, turnId: string) => void;
+    allowSteer?: boolean;
     signal?: AbortSignal;
     prompt: string;
     sessionId: string;
@@ -308,6 +311,10 @@ export class CodexAdapter {
       ? input.prompt
       : this.buildPromptWithSystem(input.prompt);
     if (this.mode === "cli") {
+      if ([...this.executions.values()].some(entry => entry.sessionId === input.sessionId
+        || (input.codexThreadId && entry.threadId === input.codexThreadId))) {
+        return { ok: false, output: "前の実行の終了を確認できていません。送信しませんでした。", errorCode: "ERR_CODEX_EXECUTION_LOCKED" };
+      }
       return this.runWithCodexCli({
         ...input,
         prompt: promptWithSystem,
@@ -317,6 +324,13 @@ export class CodexAdapter {
       ...input,
       prompt: promptWithSystem,
     });
+  }
+
+  async steer(sessionId: string, threadId: string, text: string, expectedSandbox: CodexSandboxMode = "workspace-write"): Promise<void> {
+    const owners = [...this.executions.values()].filter(entry => entry.threadId === threadId);
+    const owner = owners[0];
+    if (owners.length !== 1 || owner.sessionId !== sessionId || !owner.steer) throw new SteerNotSentError("No matching active turn.");
+    await owner.steer(text, expectedSandbox);
   }
 
   async emergencyStopAllRunning(): Promise<{ requested: number; confirmed: number; unconfirmed: number }> {
@@ -355,25 +369,6 @@ export class CodexAdapter {
   }
 
   private async runWithCodexCli(input: Parameters<CodexAdapter["run"]>[0], template = false): Promise<CodexResult> {
-    const commonOptions: string[] = [
-      "-c",
-      `sandbox_mode="${input.sandboxMode ?? "workspace-write"}"`,
-      "-c",
-      "approval_policy=\"on-request\"",
-      "-c",
-      "suppress_unstable_features_warning=true",
-      "--json",
-      "--skip-git-repo-check",
-    ];
-    const modelOptions = input.modelOverride ? ["--model", input.modelOverride] : [];
-    const reasoningEffortOptions = reasoningEffortCodexConfigArgs(input.reasoningEffortOverride);
-    const rootOptions: string[] = [];
-    if ((input.sandboxMode ?? "workspace-write") === "workspace-write") {
-      for (const dir of input.additionalReadDirs ?? []) {
-        rootOptions.push("--add-dir", dir);
-      }
-    }
-    const args: string[] = [];
     let resolvedCwd: string | undefined;
     try {
       resolvedCwd = resolveCodexWorkingDirectory(input);
@@ -384,28 +379,6 @@ export class CodexAdapter {
         errorCode: "ERR_WORKING_DIRECTORY_INVALID",
       };
     }
-    if (input.codexThreadId) {
-      args.push(
-        ...rootOptions,
-        "exec",
-        "resume",
-        ...commonOptions,
-        ...modelOptions,
-        ...reasoningEffortOptions,
-        input.codexThreadId,
-        "-",
-      );
-    } else {
-      args.push(
-        ...rootOptions,
-        "exec",
-        ...commonOptions,
-        ...modelOptions,
-        ...reasoningEffortOptions,
-        "-",
-      );
-    }
-
     return new Promise<CodexResult>((resolve) => {
       if (input.signal?.aborted) {
         resolve({ ok: false, output: "Execution stopped.", errorCode: "ERR_EMERGENCY_STOP" });
@@ -414,10 +387,9 @@ export class CodexAdapter {
       const isWin = process.platform === "win32";
       const command = template ? this.commandTemplate
         .replaceAll("{input}", this.escapeForShell(input.prompt)).replaceAll("{sessionId}", input.sessionId)
-        : isWin ? "cmd.exe" : "codex";
-      const spawnArgs = template ? [] : isWin
-        ? ["/d", "/s", "/c", "codex.cmd", ...args]
-        : args;
+        : appServerCommand();
+      const spawnArgs = template ? [] : ["app-server", "--listen", "stdio://",
+        "-c", "suppress_unstable_features_warning=true", ...reasoningEffortCodexConfigArgs(input.reasoningEffortOverride)];
       const spawnStartedAt = processObservationTime();
       // Windows CreationDate uses wall time, not Node's monotonic clock origin.
       const spawnWallTime = Date.now();
@@ -430,7 +402,13 @@ export class CodexAdapter {
         this.onDiagnostic?.({ type: "process_spawned", sessionId: input.sessionId, executionId: input.executionId, codexThreadId: input.codexThreadId, pid: child.pid });
       }
       const executionKey = Symbol(input.executionId);
+      let server: AppServerExecution | undefined;
+      let serverFailure: string | undefined;
       const execution = { sessionId: input.sessionId, executionId: input.executionId, threadId: input.codexThreadId,
+        steer: template ? undefined : async (text: string, expectedSandbox: CodexSandboxMode) => {
+          if (!server || stopping || settled || stopReason) throw new SteerNotSentError("Turn is unavailable.");
+          await server.steer(text, expectedSandbox);
+        },
         stop: (): Promise<boolean> => requestStop("ERR_EMERGENCY_STOP") };
       const stdoutTail = new BoundedTextTail();
       const stderrTail = new BoundedTextTail();
@@ -452,6 +430,10 @@ export class CodexAdapter {
         ? new ProcessLivenessTracker(child.pid, isCodexRuntimeCommandLine, undefined, spawnStartedAt, spawnWallTime) : null;
       let checking = false;
       let checkAgain = false;
+      let appServerTurnEnded = false;
+      let interruptWait: Promise<boolean> | undefined;
+      let interruptTimer: NodeJS.Timeout | undefined;
+      let resolveInterrupt: ((stopped: boolean) => void) | undefined;
       let closeReceived = false;
       let closedCode: number | null = null;
       let processDisappeared = false;
@@ -471,6 +453,8 @@ export class CodexAdapter {
       const finalize = (code: number | null): void => {
         if (settled) return;
         settled = true;
+        if (interruptTimer) clearTimeout(interruptTimer);
+        resolveInterrupt?.(true);
         clearLivenessTimer();
         clearCloseGrace();
         if (exitGraceTimer) clearTimeout(exitGraceTimer);
@@ -496,13 +480,17 @@ export class CodexAdapter {
             workingDirectoryUsed: resolvedCwd });
           return;
         }
+        if (!template && (serverFailure || !logicalComplete)) {
+          resolve({ ok: false, errorCode: serverFailure === uncertainTurn ? "ERR_CODEX_RESULT_UNKNOWN" : "ERR_CODEX_AGENT_ERROR", output: serverFailure ?? "App-server exited without turn completion.",
+            threadId: execution.threadId ?? undefined, workingDirectoryUsed: resolvedCwd }); return;
+        }
         if (processDisappeared && !logicalComplete) {
           resolve({ ok: false, output: "Codex process exited without a completion notification.",
             errorCode: "ERR_CODEX_PROCESS_DISAPPEARED" });
           return;
         }
         const parsed = outputCollector.parsed;
-        const fallback = this.sanitizeOutput(
+        const fallback = !template ? "" : this.sanitizeOutput(
           [stdoutTail.text, stderrTail.text].filter(Boolean).join("\n").trim(),
         );
         if (!parsed.hasAgentMessage && fallback.length === 0) {
@@ -571,7 +559,7 @@ export class CodexAdapter {
             if (tracker) {
               result = await stopWindowsProcessTree({ observe: notBefore => tracker.check(
                 () => rootExited, execution.threadId, () => closeReceived,
-                { includeDescendants: Boolean(stopReason) || template, notBefore, forTermination: true },
+                { includeDescendants: true, notBefore, forTermination: true },
               ) });
             } else if (child.pid) {
               child.kill("SIGKILL");
@@ -582,7 +570,8 @@ export class CodexAdapter {
             } else {
               result = { stopped: true, errors: [] };
             }
-            if (!result.stopped) {
+            if (!result.stopped && !template && !child.stdin.writableEnded) child.stdin.end();
+            if (!result.stopped || (!template && child.pid && !rootExited)) {
               notify("stop_failed", result.errors);
               return false;
             }
@@ -604,10 +593,18 @@ export class CodexAdapter {
       };
       const requestStop = (reason: "ERR_EMERGENCY_STOP" | "ERR_CODEX_TIMEOUT"): Promise<boolean> => {
         if (settled) return Promise.resolve(true);
+        if (interruptWait) return interruptWait;
         if (reason === "ERR_EMERGENCY_STOP" || !stopReason) stopReason = reason;
         if (templateTimer) clearTimeout(templateTimer);
         clearCloseGrace();
-        return stopAndFinalize();
+        if (!server?.cancel() || rootExited || stopping) return stopAndFinalize();
+        interruptWait = new Promise<boolean>(resolve => {
+          resolveInterrupt = resolve;
+          interruptTimer = setTimeout(() => {
+            void stopAndFinalize().then(resolve);
+          }, Math.max(1000, Math.min(5000, this.closeGraceMs)));
+        });
+        return interruptWait;
       };
       const onAbort = (): void => { void requestStop("ERR_EMERGENCY_STOP"); };
       this.executions.set(executionKey, execution);
@@ -627,7 +624,7 @@ export class CodexAdapter {
         try {
           const status = tracker
             ? await tracker.check(() => rootExited, execution.threadId, () => closeReceived,
-              { includeDescendants: Boolean(stopReason) || template, forTermination: Boolean(stopReason) })
+              { includeDescendants: true, forTermination: Boolean(stopReason) })
             : { state: child.pid && this.isProcessAlive(child.pid) ? "alive" as const
               : rootExited ? "dead" as const : "unknown" as const, errors: [] };
           if (settled || stopping) return;
@@ -646,7 +643,7 @@ export class CodexAdapter {
                   errors: status.errors })).catch(() => {});
               }
             }
-          } else if (status.state === "dead") {
+          } else if (status.state === "dead" && (template || rootExited || !child.pid)) {
             // No kill: the independently observed execution is already gone.
             processDisappeared = !closeReceived;
             child.stdout.destroy(); child.stderr.destroy(); child.stdin?.destroy();
@@ -671,7 +668,7 @@ export class CodexAdapter {
             input.onLifecycle({ type: "logical_complete", source, graceMs: this.closeGraceMs }),
           ).catch(() => {});
         }
-        if (this.closeGraceMs <= 0) return;
+        if (template && this.closeGraceMs <= 0) return;
         closeGraceTimer = setTimeout(() => {
           forcedCloseAfterLogicalComplete = true;
           if (input.onLifecycle) {
@@ -715,7 +712,7 @@ export class CodexAdapter {
             void Promise.resolve(input.onStdErrLine(text)).catch(() => {});
           }
       }, markOutputLimit);
-      child.stdout.on("data", (buf: Buffer) => {
+      if (template) child.stdout.on("data", (buf: Buffer) => {
         stdoutTail.append(stdoutTextDecoder.write(buf));
         stdoutLines.write(buf);
       });
@@ -756,7 +753,9 @@ export class CodexAdapter {
         }
         closeReceived = true;
         closedCode = code;
-        if (!isWin && !stopReason) finalize(code);
+        // A confirmed native app-server turn and clean close need no helper scan.
+        if (!template && appServerTurnEnded && code === 0 && !signal) finalize(code);
+        else if (!isWin && !stopReason) finalize(code);
         else void checkLiveness();
       });
       child.on("exit", (code) => {
@@ -770,15 +769,32 @@ export class CodexAdapter {
         // A wrapper exit is not permission to kill a still-running native Codex.
         exitGraceTimer = setTimeout(() => { void checkLiveness(); }, 1000);
       });
-      if (template && this.templateTimeoutMs > 0) {
+      if (this.mode === "template" && this.templateTimeoutMs > 0) {
         templateTimer = setTimeout(() => { void requestStop("ERR_CODEX_TIMEOUT"); }, this.templateTimeoutMs);
       }
       if (input.signal?.aborted) onAbort();
       if (child.stdin && !input.signal?.aborted) {
-        if (!template) child.stdin.write(input.prompt);
-        child.stdin.end();
+        if (template) child.stdin.end();
+        else {
+          server = new AppServerExecution(child, input, resolvedCwd, id => { execution.threadId = id; }, event => {
+            const line = JSON.stringify(event);
+            outputCollector.consume(line);
+            if (outputCollector.overflowed) { markOutputLimit(); return; }
+            this.handleStdoutJsonlLine(line, input.onEvent, input.onAgentMessage);
+          }, (failure, terminal) => {
+            serverFailure = failure;
+            appServerTurnEnded = terminal === true;
+            if (!appServerTurnEnded) {
+              void stopAndFinalize().then(stopped => resolveInterrupt?.(stopped));
+              return;
+            }
+            if (!stopReason) startLogicalCompletionGrace("turn.completed");
+            child.stdin.end();
+          });
+          void server.start();
+        }
       }
-    });
+    }).catch((error: Error) => ({ ok: false, output: error.message, errorCode: "ERR_CODEX_EXEC_FAILED" }));
   }
 
   private isProcessAlive(pid: number): boolean {

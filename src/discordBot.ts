@@ -27,6 +27,7 @@ import {
   resolveCodexWorkingDirectory,
   type CodexResult,
 } from "./codexAdapter.js";
+import { SteerNotSentError } from "./appServerExecution.js";
 import { appConfig } from "./config.js";
 import { APP_NAME, getBuildLabel } from "./buildInfo.js";
 import {
@@ -185,6 +186,8 @@ import {
   validateModelProfile, type ResolvedModelSettings,
 } from "./modelProfiles.js";
 
+const STEER_RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const STEER_RECEIPT_CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const UNREAD_RECOVERY_LIMIT = 3;
 const UNREAD_RECOVERY_POLL_MS = 3 * 60 * 1000;
 const GATEWAY_RECONNECT_IDLE_CHECK_MS = 5 * 1000;
@@ -385,6 +388,7 @@ interface LocalExternalSyncAttempt {
   startLineNo: number;
   startedAtMs: number;
   expectedPromptNormalized: string;
+  identified: boolean;
 }
 
 export class DiscordCodexBot {
@@ -403,6 +407,9 @@ export class DiscordCodexBot {
   private readonly manager: ExecutionManager;
   private readonly locale = resolveAppLocale(appConfig.appLocale);
   private readonly processedMessageIds = new Set<string>();
+  private readonly processedSteerMessageIds = new Set<string>();
+  private readonly steerOrigins = new Map<string, { contextKey: string; sessionId: string; threadId: () => string | null; sandboxMode: SandboxMode; requiresExplicitOk: boolean }>();
+  private lastSteerReceiptCleanupAt = 0;
   private readonly codexSearchCache = new Map<string, CodexSessionMeta[]>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private readonly helpAgentStreakByContext = new Map<string, number>();
@@ -618,6 +625,96 @@ export class DiscordCodexBot {
       }
       if (content.startsWith("!session ")) {
         await this.handleSessionCommand(msg, content.slice("!session ".length).trim());
+        return;
+      }
+      if (/^!now(?:\s|$)/.test(content)) {
+        const body = content.slice(4).trim();
+        const fullAccess = /^!ok(?:\s|$)/.test(body);
+        const text = fullAccess ? body.slice(3).trim() : body;
+        if (!text && msg.attachments.size === 0) {
+          await msg.reply(this.locale === "en" ? "Usage: !now [!ok] <text or attachment>" : "使い方: !now [!ok] <テキストまたは添付ファイル>");
+          return;
+        }
+        const session = this.db.getBoundSession(contextKey);
+        if (!session?.codex_thread_id) {
+          await msg.reply(this.locale === "en" ? "ERR_STEER_UNAVAILABLE: No active steerable turn." : "ERR_STEER_UNAVAILABLE: 指示を追加できる実行中のターンがありません。");
+          return;
+        }
+        const matchingOrigins = [...this.steerOrigins.entries()].filter(([, origin]) =>
+          origin.sessionId === session.id && origin.threadId() === session.codex_thread_id);
+        if (matchingOrigins.length !== 1 || matchingOrigins[0]?.[1].contextKey !== contextKey) {
+          await msg.reply(this.locale === "en" ? "ERR_STEER_UNAVAILABLE: No steerable turn in this context." : "ERR_STEER_UNAVAILABLE: このコンテキストで追加指示できるターンがありません。");
+          return;
+        }
+        const [executionId, origin] = matchingOrigins[0];
+        const { sandboxMode: expectedSandbox, requiresExplicitOk } = origin;
+        if (fullAccess ? expectedSandbox !== "danger-full-access" : requiresExplicitOk) {
+          const reason = fullAccess
+            ? (this.locale === "en" ? "This turn is sandboxed. Use !now <text>." : "このターンはsandbox内です。!now <テキスト> を使ってください。")
+            : (this.locale === "en" ? "This turn was elevated with !ok. For safety, use !now !ok <text> to explicitly confirm full access." : "このターンは !ok で昇格しています。安全のため、昇格済みの権限で送ることを明示する !now !ok <テキスト> を使ってください。");
+          await msg.reply(`ERR_STEER_UNAVAILABLE: ${reason}`);
+          return;
+        }
+        const now = Date.now();
+        if (DISCORD_SNOWFLAKE_RE.test(msg.id)) {
+          const messageTime = Number((BigInt(msg.id) >> 22n) + 1420070400000n);
+          if (messageTime <= now - STEER_RECEIPT_RETENTION_MS) return;
+        }
+        if (now - this.lastSteerReceiptCleanupAt >= STEER_RECEIPT_CLEANUP_INTERVAL_MS) {
+          this.db.pruneSteerReceipts(new Date(now - STEER_RECEIPT_RETENTION_MS).toISOString());
+          this.lastSteerReceiptCleanupAt = now;
+        }
+        const receiptKey = `discord-now:${contextKey}`;
+        if (this.processedSteerMessageIds.has(msg.id) || this.db.hasExternalSyncEventSeen(receiptKey, msg.id)) return;
+        this.db.markExternalSyncEventSeen(receiptKey, msg.id);
+        this.processedSteerMessageIds.add(msg.id);
+        if (this.processedSteerMessageIds.size > 5000) {
+          const oldest = this.processedSteerMessageIds.values().next().value;
+          if (oldest) this.processedSteerMessageIds.delete(oldest);
+        }
+        const endedMessage = this.locale === "en"
+          ? "The target turn ended; the instruction was not sent."
+          : "対象のターンが終了したため、追加指示は送信しませんでした。";
+        let input = text;
+        if (msg.attachments.size > 0) {
+          let paths: string[] = [];
+          try {
+            paths = await this.saveIncomingAttachments(msg, session.id);
+          } catch (err) {
+            this.logger.warn({ err, executionId }, "steer attachment preparation failed");
+          }
+          if (this.steerOrigins.get(executionId) !== origin) {
+            await msg.reply(endedMessage);
+            return;
+          }
+          const binding = this.db.getBoundSession(contextKey);
+          if (binding?.id !== session.id || binding?.codex_thread_id !== session.codex_thread_id) {
+            await msg.reply(this.locale === "en" ? "The session binding changed; the instruction was not sent." : "セッションの割り当てが変わったため、追加指示は送信しませんでした。");
+            return;
+          }
+          if (paths.length !== msg.attachments.size) {
+            await msg.reply(this.locale === "en" ? "Could not save all attachments; the instruction was not sent." : "添付ファイルをすべて取得できなかったため、追加指示は送信しませんでした。");
+            return;
+          }
+          input = buildPromptWithIncomingAttachments(text, paths);
+        }
+        try {
+          await this.codex.steer(session.id, session.codex_thread_id, input, expectedSandbox);
+        } catch (err) {
+          if (err instanceof SteerNotSentError) {
+            const code = err.preparing ? "ERR_STEER_NOT_READY" : "ERR_STEER_UNAVAILABLE";
+            this.logger.info({ sessionId: session.id, error_code: code }, "steer not sent");
+            const detail = err.ended ? endedMessage : err.preparing
+              ? (this.locale === "en" ? "Codex is starting. This instruction was not sent. Try again once the turn is running." : "Codexはまだ実行準備中です。指示は送信していません。実行が始まってからもう一度送ってください。")
+              : (this.locale === "en" ? "Cannot add an instruction to this turn right now. The instruction was not sent." : "今はこのターンに指示を追加できません。指示は送信していません。");
+            await msg.reply(`${code}: ${detail}`);
+            return;
+          }
+          this.logger.warn({ err, sessionId: session.id, error_code: "ERR_STEER_FAILED" }, "steer outcome unconfirmed");
+          await msg.reply(this.locale === "en" ? "ERR_STEER_FAILED: The instruction outcome could not be confirmed; it may have been received. It will not be retried automatically." : "ERR_STEER_FAILED: 指示の結果を確認できませんでした。受信済みの可能性があります。自動再送はしません。");
+          return;
+        }
+        await msg.reply(this.locale === "en" ? "Instruction acknowledged by the running turn." : "実行中のターンへの指示が受理されました。");
         return;
       }
       if (content.startsWith("!ask ")) {
@@ -861,7 +958,8 @@ export class DiscordCodexBot {
       (a, b) => a.createdTimestamp - b.createdTimestamp,
     );
     const candidates = sorted.filter(
-      (m) => !m.author.bot && !m.system && !this.processedMessageIds.has(m.id),
+      (m) => !m.author.bot && !m.system && !this.processedMessageIds.has(m.id)
+        && !/^!now(?:\s|$)/.test(m.content.trim()),
     );
     const toProcess = candidates.slice(0, UNREAD_RECOVERY_LIMIT);
     const dropped = Math.max(0, candidates.length - toProcess.length);
@@ -1390,6 +1488,7 @@ export class DiscordCodexBot {
       }
     };
     let lateLocalSyncAttempt: Promise<LocalExternalSyncAttempt | null> | null = null;
+    let identifiedLocalThreadId: string | null = null;
     let threadSwitchNotice: string | null = null;
     let threadSwitchAnnounced = false;
     let executionSignal: AbortSignal | undefined;
@@ -1532,12 +1631,20 @@ export class DiscordCodexBot {
           });
         }, 5000);
         const runResult = await (async () => {
+          const allowSteer = !options?.promptOverride || options.sandboxOverride === "danger-full-access";
+          if (allowSteer) this.steerOrigins.set(executionId, { contextKey, sessionId: session.id, threadId: () => observedThreadId, sandboxMode,
+            requiresExplicitOk: options?.sandboxOverride === "danger-full-access" });
           try {
             return await this.runCodexWithLocalExternalSyncTracking(
               session.codex_thread_id,
               executionId,
               prompt,
-              () => this.codex.run({
+              (onTurnIdentified) => this.codex.run({
+                onTurnIdentified: (threadId, turnId) => {
+                  identifiedLocalThreadId = threadId;
+                  onTurnIdentified(threadId, turnId);
+                },
+                allowSteer,
                 signal,
                 prompt,
                 executionId,
@@ -1740,8 +1847,11 @@ export class DiscordCodexBot {
               }),
             );
           } finally {
+            this.steerOrigins.delete(executionId);
             clearInterval(usageProgressTimer);
-            await this.finishLocalExternalSyncAttempt(await lateLocalSyncAttempt);
+            const lateAttempt = await lateLocalSyncAttempt;
+            if (lateAttempt && lateAttempt.codexThreadId === identifiedLocalThreadId) lateAttempt.identified = true;
+            await this.finishLocalExternalSyncAttempt(lateAttempt);
             lateLocalSyncAttempt = null;
           }
         })();
@@ -1833,7 +1943,7 @@ export class DiscordCodexBot {
         const helpParsed = extractHelpAgentCommands(parsed.cleanedOutput);
         const triggerParsed = extractTriggerCommands(helpParsed.cleanedOutput);
         const streamBody = streamAgentMessages.join("\n").trim();
-        const effectiveOutput = errorCode === "ERR_EMERGENCY_STOP" || errorCode === "ERR_CODEX_OUTPUT_LIMIT"
+        const effectiveOutput = status !== "success"
           ? output : streamBody || triggerParsed.cleanedOutput;
         if (observedThreadId && effectiveOutput.trim()) {
           this.addLocalSyncSuppressionText(observedThreadId, "agent_message", effectiveOutput);
@@ -1881,6 +1991,7 @@ export class DiscordCodexBot {
           : "";
         const switchBlock = threadSwitchNotice ? `${threadSwitchNotice}\n` : "";
         const needsApprovalRetry = !executionSignal?.aborted && errorCode !== "ERR_EMERGENCY_STOP"
+          && errorCode !== "ERR_CODEX_RESULT_UNKNOWN"
           && (permissionFailureDetected || retryableSandboxFailureDetected);
         const approvalView = this.resolveApprovalStatusView(
           session,
@@ -2978,7 +3089,8 @@ export class DiscordCodexBot {
           threadId,
           executionId,
           promptText,
-          () => this.codex.run({
+          (onTurnIdentified) => this.codex.run({
+            onTurnIdentified,
             signal,
             prompt: promptText,
             executionId,
@@ -3025,7 +3137,17 @@ export class DiscordCodexBot {
           },
           "agent command result injected as user prompt",
         );
-        if (status !== "success" || executionSignal?.aborted) return;
+        if (executionSignal?.aborted || errorCode === "ERR_EMERGENCY_STOP") return;
+        if (status !== "success") {
+          const channel = await this.resolveSendableChannelByContextKey(contextKey);
+          if (channel) {
+            const diagnostic = [errorCode, maskSecrets(output)].filter(Boolean).join(": ");
+            for (const chunk of splitIntoChunks(diagnostic || "Codex execution failed.", appConfig.messageChunkSize)) {
+              await channel.send(chunk);
+            }
+          }
+          return;
+        }
         if (chainDepth >= INTERNAL_AGENT_CHAIN_MAX) {
           this.logger.warn(
             {
@@ -3851,6 +3973,7 @@ export class DiscordCodexBot {
       startLineNo: startLineNoOverride ?? (read.sourceFound ? read.latestLineNo : 0),
       startedAtMs: Date.now(),
       expectedPromptNormalized: this.normalizeSuppressionText(expectedPrompt),
+      identified: false,
     };
     this.logger.debug(
       {
@@ -3866,6 +3989,7 @@ export class DiscordCodexBot {
   private async finishLocalExternalSyncAttempt(attempt: LocalExternalSyncAttempt | null): Promise<void> {
     if (!attempt) return;
     try {
+      if (attempt.identified) return;
       const read = await readCodexThreadStartedTurnsSinceLine(
         attempt.codexThreadId,
         attempt.startLineNo,
@@ -3952,7 +4076,7 @@ export class DiscordCodexBot {
     codexThreadId: string | null | undefined,
     executionId: string,
     expectedPrompt: string,
-    run: () => Promise<CodexResult>,
+    run: (onTurnIdentified: (threadId: string, turnId: string) => void) => Promise<CodexResult>,
   ): Promise<CodexResult> {
     const attempt = await this.beginLocalExternalSyncAttempt(
       codexThreadId,
@@ -3960,7 +4084,11 @@ export class DiscordCodexBot {
       expectedPrompt,
     );
     try {
-      return await run();
+      return await run((threadId, turnId) => {
+        if (attempt && attempt.codexThreadId === threadId) attempt.identified = true;
+        this.db.markExternalSyncEventSeen(threadId, `turn:${turnId}:user`);
+        this.db.markExternalSyncEventSeen(threadId, `turn:${turnId}:agent`);
+      });
     } finally {
       await this.finishLocalExternalSyncAttempt(attempt);
     }
@@ -4100,6 +4228,7 @@ export class DiscordCodexBot {
           const chunk = await this.collectExternalEventsForThread(reason, threadId);
           this.externalSyncRetryAt.delete(threadId);
           if (!chunk) {
+            if ((this.activeLocalSyncRuns.get(threadId) ?? 0) > 0) continue;
             this.externalSyncFileFingerprints.set(threadId, fingerprint);
             continue;
           }
@@ -4153,6 +4282,11 @@ export class DiscordCodexBot {
       const failedThreads = new Set<string>();
       for (const row of target) {
         if (failedThreads.has(row.codexThreadId)) continue;
+        if ((this.activeLocalSyncRuns.get(row.codexThreadId) ?? 0) > 0) {
+          failedThreads.add(row.codexThreadId);
+          continue;
+        }
+        if (this.db.hasExternalSyncEventSeen(row.codexThreadId, row.event.eventId)) continue;
         try {
           await this.broadcastExternalEventToContexts(
             row.codexThreadId,
@@ -4286,14 +4420,6 @@ export class DiscordCodexBot {
           this.db.markExternalSyncEventSeen(codexThreadId, event.eventId);
           return false;
         }
-        if (this.shouldSuppressLocalSyncEvent(
-          codexThreadId,
-          event.itemType,
-          event.text,
-        )) {
-          this.db.markExternalSyncEventSeen(codexThreadId, event.eventId);
-          return false;
-        }
         return true;
       });
       if (pendingEvents.length === 0) {
@@ -4328,6 +4454,7 @@ export class DiscordCodexBot {
     // Older JSONL variants without task boundaries retain the original line-based fallback.
     const read = await readCodexThreadEventsSinceLine(codexThreadId, cursor ?? 0);
     this.logSkippedSyncLines(codexThreadId, read.diagnostics);
+    if ((this.activeLocalSyncRuns.get(codexThreadId) ?? 0) > 0) return null;
     if (!read.sourceFound) return null;
 
     if (read.events.length === 0) {
@@ -4727,7 +4854,8 @@ export class DiscordCodexBot {
           trigger.codex_thread_id,
           executionId,
           trigger.prompt,
-          () => this.codex.run({
+          (onTurnIdentified) => this.codex.run({
+            onTurnIdentified,
             signal,
             prompt: trigger.prompt,
             executionId,

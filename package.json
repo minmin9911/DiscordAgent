@@ -20,7 +20,7 @@
   "overrides": {
     "flatted": "3.4.2",
     "undici": "6.29.1",
-    "ws": "8.21.0"
+    "ws": "8.23.0"
   },
   "dependencies": {
     "better-sqlite3": "^11.9.1",

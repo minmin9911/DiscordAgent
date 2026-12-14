@@ -84,6 +84,9 @@ function parseUsageStatusFromTokenCountLine(line: string): CodexUsageStatus | nu
     const secondary = rateLimitsObj.secondary && typeof rateLimitsObj.secondary === "object"
       ? rateLimitsObj.secondary as Record<string, unknown>
       : null;
+    if (!readNullableString(rateLimitsObj.plan_type)
+      && [primary, secondary].every(window => readNullableNumber(window?.used_percent) == null
+        && readNullableNumber(window?.resets_at) == null)) return null;
     const recordedAtMs = typeof obj.timestamp === "string" ? Date.parse(obj.timestamp) : NaN;
     return {
       ...(Number.isFinite(recordedAtMs) ? { recordedAtMs } : {}),
@@ -142,7 +145,7 @@ export function readLatestCodexUsageStatusByThreadId(
   threadId: string,
   observedSinceMs?: number,
 ): CodexUsageStatus | null {
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) return null;
   const sessionFile = findSessionFileByThreadId(sessionsRoot, threadId);
   if (!sessionFile) return null;
@@ -196,7 +199,7 @@ export function readLatestCodexResolvedModelFromSessionFile(
 export function readLatestCodexResolvedModelByThreadId(
   threadId: string,
 ): string | null {
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) return null;
   const sessionFile = findSessionFileByThreadId(sessionsRoot, threadId);
   if (!sessionFile) return null;
@@ -424,7 +427,7 @@ function collectSessionFiles(rootDir: string): string[] {
 }
 
 export function searchCodexSessions(query: string, limit = 20): CodexSessionMeta[] {
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) return [];
 
   const q = query.trim().toLowerCase();
@@ -448,7 +451,7 @@ export function searchCodexSessions(query: string, limit = 20): CodexSessionMeta
 export function resolveCodexSessionMetaByThreadId(
   threadId: string,
 ): CodexSessionMeta | null {
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) return null;
   const sessionFile = findSessionFileByThreadId(sessionsRoot, threadId);
   if (!sessionFile) return null;
@@ -461,7 +464,7 @@ export function resolveWorkingDirectoryFromThreadId(
   const cached = cwdCache.get(threadId);
   if (cached !== undefined) return cached;
 
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) {
     cwdCache.set(threadId, null);
     return null;

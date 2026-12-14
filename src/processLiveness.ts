@@ -113,14 +113,29 @@ export class ProcessLivenessTracker {
           uncertainChanged = true;
         }
       }
-      const unattributed = rows.some(row => !seeds.has(row.pid)
-        && !(Date.parse(row.created) < Math.floor(this.birthNotBefore))
-        && ((threadId && this.isRuntime(row.commandLine ?? "") && row.commandLine?.includes(threadId))
-          || (this.isRuntime(row.commandLine ?? "")
-            && uncertainAncestors.has(row.parentPid))
-          || (includeDescendants && uncertainAncestors.has(row.parentPid))));
-      if (unattributed) {
-        return { state: "unknown", errors: ["Unattributed runtime or descendant remains"] };
+      const candidates: string[] = [];
+      let candidateCount = 0;
+      for (const row of rows) {
+        if (seeds.has(row.pid) || Date.parse(row.created) < Math.floor(this.birthNotBefore)) continue;
+        const runtime = this.isRuntime(row.commandLine ?? "");
+        const reasons: string[] = [];
+        if (threadId && runtime && row.commandLine?.includes(threadId)) reasons.push("thread_id_match");
+        if (uncertainAncestors.has(row.parentPid)) {
+          if (runtime) reasons.push("runtime_under_uncertain_parent");
+          else if (includeDescendants) reasons.push("descendant_under_uncertain_parent");
+        }
+        if (!reasons.length) continue;
+        candidateCount++;
+        // Keep diagnostics bounded and exclude command lines and paths.
+        if (candidates.length < 10) {
+          candidates.push(`pid=${row.pid} parentPid=${row.parentPid} reason=${reasons.join("+")}`);
+        }
+      }
+      if (candidateCount) {
+        return {
+          state: "unknown",
+          errors: [`Unattributed runtime or descendant remains (count=${candidateCount}): ${candidates.join("; ")}`],
+        };
       }
       if (targets.length) return { state: "alive", errors: [], targets };
       if (rows.some(row => seeds.has(row.pid) && row.pid !== this.rootPid && !row.commandLine)) {

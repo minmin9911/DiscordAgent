@@ -46,7 +46,8 @@ Discordのチャンネルやスレッドごとに別のCodexのセッション�
 
 * Discord Bot（本ソフト）
 
-* ローカルで動作する Codex CLI（Windowsネイティブ）
+* ローカルで動作する Codex CLI（Windowsネイティブ）。通常モードは `codex app-server` を使用します（Codex CLI 0.172.0 で動作確認）。
+* 初回にCodexのWindows sandbox設定が必要な場合があります。特に `elevated` では、未セットアップの環境でWindowsの管理者承認が表示されることがあります。遠隔運用を始める前に、DiscordAgentを動かすWindowsユーザーでCodexを対話起動し、必要なセットアップを済ませ、sandbox内でコマンドが実行できることを確認してください。DiscordAgent自体を管理者として常用する必要はありません。[Codex公式: Windows sandbox](https://learn.chatgpt.com/docs/windows/windows-sandbox)
 
 ## 事前準備
 
@@ -337,6 +338,12 @@ Agent は必要に応じてこのコマンドを自発的に利用できます�
 * `!queue`
 
   * 実行中・待機中のキュー状態を表示します（`!queue status` と同じ）。
+
+* `!now <追加入力>`
+
+  * このDiscordスレッドで実行中の通常依頼に、訂正や補足、添付ファイルを送れます。順番を待たせたいときは従来どおり普通に投稿してください。
+  * Codexが作業の途中で質問し、別の作業を続けているときは、`!now <回答>` で次のターンを待たずに、その実行中のターンに回答を届けられます。
+  * `!ok` で開始したターンには `!now !ok <追加入力>` が必要です。通常投稿が最初からfull-accessで実行されている場合は、どちらの書式も使えます。新たな昇格や期限延長は行いません。停止中のターンやTriggerには送れず、受理を確認できない場合も自動再送しません。
 
 * `!stop` / `!stop this`
 

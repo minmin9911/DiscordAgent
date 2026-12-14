@@ -57,7 +57,7 @@ export function hasCodexThreadFileChanged(
 export function getCodexThreadFileFingerprint(
   codexThreadId: string,
 ): CodexThreadFileFingerprint | null {
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) return null;
   const sessionFile = findSessionFileByThreadId(sessionsRoot, codexThreadId);
   if (!sessionFile) return null;
@@ -181,6 +181,7 @@ export function parseExternalSyncEventLine(
       payload?: {
         type?: unknown;
         message?: unknown;
+        item?: { type?: unknown; id?: unknown; content?: unknown };
         role?: unknown;
         content?: unknown;
       };
@@ -188,6 +189,18 @@ export function parseExternalSyncEventLine(
     };
     if (obj.type === "event_msg" && obj.payload && typeof obj.payload === "object") {
       const msgType = obj.payload.type;
+      // Recent rollouts store typed user input as a completed item. Never mirror
+      // response_item role=user: it may contain injected instructions instead.
+      const item = obj.payload.item;
+      if (msgType === "item_completed" && item?.type === "UserMessage" && Array.isArray(item.content)) {
+        const text = item.content.flatMap(part => part?.type === "text" && typeof part.text === "string"
+          ? [part.text] : []).join("\n");
+        if (!text.trim()) return null;
+        return {
+          lineNo, eventId: typeof item.id === "string" && item.id ? item.id : `line:${lineNo}`,
+          itemType: "user_message", text, occurredAtMs: null,
+        };
+      }
       if (msgType !== "user_message" && msgType !== "agent_message") return null;
       const message = obj.payload.message;
       if (typeof message !== "string" || !message.trim()) return null;
@@ -631,7 +644,7 @@ export function retainCodexExternalSyncReaders(threadIds: ReadonlySet<string>): 
 }
 
 function threadFileReader(codexThreadId: string): CodexExternalSyncFileReader | null {
-  const sessionsRoot = join(homedir(), ".codex", "sessions");
+  const sessionsRoot = join(process.env.CODEX_HOME?.trim() || join(homedir(), ".codex"), "sessions");
   if (!existsSync(sessionsRoot)) return null;
   const sessionFile = findSessionFileByThreadId(sessionsRoot, codexThreadId);
   if (!sessionFile) { fileReaders.delete(codexThreadId); return null; }

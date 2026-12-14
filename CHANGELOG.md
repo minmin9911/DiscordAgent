@@ -4,6 +4,14 @@ Japanese changelog: [CHANGELOG.ja.md](./CHANGELOG.ja.md)
 
 Newest builds are listed first.
 
+## v0.1.0 build.129 (2026-12-14)
+- On Windows, first-time Codex sandbox setup may be required and may prompt for administrator approval. Before using DiscordAgent remotely, start Codex interactively as the Windows user who will run DiscordAgent and verify that a sandboxed command runs.
+- **Reply to Codex while it is still working, without waiting for the next turn.** Use `!now <message>` to answer a question, correct an instruction, or send an attachment to the running turn. Normal messages still queue as before. Use `!now !ok <message>` if the turn was elevated with `!ok`.
+- Fixed an issue where DiscordAgent could fail to deliver the result after Codex exited successfully, leaving the next request waiting.
+- Scheduled trigger results now include the execution settings and available usage information.
+- Added GPT-6.3 Astra to the model list and removed GPT-5.6 Sol and Terra. GPT-5.6 Luna remains selectable.
+- Updated the WebSocket library used by the Discord connection to a security-patched version.
+
 ## v0.1.0 build.117 (2026-11-26)
 - Added GPT-6.2 Astra and Sol to the model list.
 - Enabled selection of the `ultra` reasoning effort for supported models.

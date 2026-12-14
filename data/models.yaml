@@ -4,9 +4,9 @@ models:
     description_ja: Codexのconfig.tomlで指定されたモデルを使用
     description_en: Uses the model specified in Codex config.toml
     disabled: false
-  - id: gpt-6.2-astra
-    description_ja: 難しい開発・調査・複合的な作業向けの高性能モデル
-    description_en: Highly capable model for demanding coding, research, and multi-step work
+  - id: gpt-6.3-astra
+    description_ja: 難しい開発・画面デザイン・調査分析向けの最新Astra。音声・動画も理解
+    description_en: Latest Astra for complex coding, visual design, and analysis, with audio and video understanding
     credits_per_million: [200, 10, 1000]
     disabled: false
     reasoning_efforts: [low, medium, high, xhigh, max, ultra]
@@ -17,14 +17,14 @@ models:
     disabled: false
     reasoning_efforts: [low, medium, high, xhigh, max, ultra]
   - id: gpt-6-astra
-    description_ja: 最も難しい一連の作業向けの高性能モデル
-    description_en: Most capable model for difficult end-to-end work
+    description_ja: 複雑な推論・開発・画面操作向けの旧世代Astra
+    description_en: Earlier Astra model for complex reasoning, coding, and computer use
     credits_per_million: [250, 25, 1250]
     disabled: false
     reasoning_efforts: [low, medium, high, xhigh, max, ultra]
   - id: gpt-6.1-sol
-    description_ja: 複雑な開発や専門的な作業向けの主力モデル
-    description_en: Workhorse model for complex coding and professional work
+    description_ja: 複雑な開発や専門的な作業向けの前世代Sol
+    description_en: Earlier Sol model for complex coding and professional work
     credits_per_million: [50, 2.5, 250]
     disabled: false
     reasoning_efforts: [low, medium, high, xhigh, max, ultra]
@@ -35,32 +35,26 @@ models:
     disabled: false
     reasoning_efforts: [low, medium, high, xhigh, max, ultra]
   - id: gpt-6-sol
-    description_ja: コーディングや日常作業向けの主力モデル
-    description_en: Workhorse model for coding and everyday work
+    description_ja: コーディングや日常作業向けの旧世代Sol
+    description_en: Earlier Sol model for coding and everyday work
     credits_per_million: [50, 5, 250]
     disabled: false
     reasoning_efforts: [none, low, medium, high, xhigh, max, ultra]
   - id: gpt-6-luna
-    description_ja: 比較的簡単な作業向けの高速・低コストモデル
-    description_en: Fast, affordable model for simpler tasks
+    description_ja: 要約・情報抽出・範囲の明確な開発向けの高速・低コストモデル
+    description_en: Fast, affordable model for summarization, extraction, and focused coding
     credits_per_million: [2.5, 0.25, 12.5]
     disabled: false
     reasoning_efforts: [none, low, medium, high, xhigh, max]
-  - id: gpt-5.6-sol
-    description_ja: 自律的なコーディングに強いモデル
-    description_en: Capable model for agentic coding
-    credits_per_million: [100, 10, 500]
-    disabled: false
-    reasoning_efforts: [none, low, medium, high, xhigh, max, ultra]
-  - id: gpt-5.6-terra
-    description_ja: 日常的な開発作業向けのバランス型モデル
-    description_en: Balanced model for everyday agentic coding
-    credits_per_million: [50, 5, 300]
-    disabled: false
-    reasoning_efforts: [none, low, medium, high, xhigh, max, ultra]
   - id: gpt-5.6-luna
     description_ja: 軽い開発作業向けの高速・低コストモデル
     description_en: Fast, affordable model for lighter coding tasks
     credits_per_million: [5, 0.5, 30]
     disabled: false
     reasoning_efforts: [none, low, medium, high, xhigh, max]
+  - id: gpt-6.2-astra
+    description_ja: 複雑な開発・調査向けの前世代Astra
+    description_en: Earlier Astra model for complex coding and research
+    credits_per_million: [200, 10, 1000]
+    disabled: false
+    reasoning_efforts: [low, medium, high, xhigh, max, ultra]
